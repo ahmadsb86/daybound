@@ -554,9 +554,19 @@ kbd {
   color: var(--muted);
 }
 
-/* long term: no dates, so the row is the circle and the name */
+/* long term: no dates, so the row is the circle and the name, and nothing about
+   it is ever live — unlike k-future it stays greyed out on hover too */
 .task.k-lt {
   grid-template-columns: auto minmax(0, 1fr);
+  opacity: 0.58;
+}
+
+.task.k-lt .t-title {
+  color: var(--faint);
+}
+
+.task.k-lt .dot {
+  filter: grayscale(1);
 }
 
 /* archive rows carry no resolve circle, so they keep the three-column layout */
