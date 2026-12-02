@@ -20,10 +20,13 @@ import { AUTO_TAGS, LONG_TERM } from './tasks.js';
  *   phrase  := [from|on|by|due] atom [connector atom]
  *            | period                       (this week, next week, weekend, this month, ...)
  *            | atom-atom                    (mon-fri, 12th-20th as one token)
- *   atom    := today | tom | mon..sun | this fri | next fri | nov 12 | 12 nov | 11/12 | 12th
- *            | 2026-11-12 | in 3d | in 2 weeks
+ *            | modifier atom                 (jdec3, jtod, 2dec5)
+ *   atom    := today | tod | tom | mon..sun | this fri | next fri | nov 12 | nov12 | 12 nov
+ *            | 11/12 | 12th | 2026-11-12 | in 3d | in 2 weeks
  *
  * A lone atom means "from today through that day" (a deadline). "on fri" means that day only.
+ * A modifier glued to the front of an atom sets the length instead: 'j' is one day only
+ * (jtod, jtmrw, jdec3), and a count is that many days ending there (2dec5 is Dec 4 to Dec 5).
  * Ranges whose words repeat (weekdays, month days) pick the occurrence that has not ended yet,
  * so "mon to fri" typed on a Wednesday is the week in progress, and on Saturday it is next week.
  * If several date phrases appear, the last one counts and the others stay in the name.
@@ -90,6 +93,7 @@ const MONTHS: Record<string, number> = {
   sep: 9, sept: 9, september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12,
 };
 
+const TODAY = new Set(['today', 'tod']);
 const TOMORROW = new Set(['tom', 'tmr', 'tmrw', 'tmw', 'tomorrow']);
 const CONNECTORS = new Set(['to', '-', '–', '—', 'until', 'till', 'til', 'thru', 'through']);
 const PREFIXES = new Set(['from', 'on', 'by', 'due']);
@@ -177,9 +181,19 @@ function matchAtom(t: Tok[], i: number, today: ISODate): AtomMatch | null {
     return { atom: fixed(addDays(startOfWeek(today), 7 + DOW[w1])), len: 2 };
   }
   if (w0 === 'this' && w1 !== null && w1 in DOW) return { atom: { k: 'dow', dow: DOW[w1] }, len: 2 };
-  if (w0 === 'today') return { atom: fixed(today), len: 1 };
+  if (w0 !== null && TODAY.has(w0)) return { atom: fixed(today), len: 1 };
   if (w0 !== null && TOMORROW.has(w0)) return { atom: fixed(addDays(today, 1)), len: 1 };
   if (w0 !== null && w0 in DOW) return { atom: { k: 'dow', dow: DOW[w0] }, len: 1 };
+
+  // nov5, nov5th, november5 2027: the month abbreviation glued to the day
+  if (w0 !== null) {
+    const g = w0.match(/^([a-z]{3,9})(\d{1,2})(?:st|nd|rd|th)?$/);
+    if (g && g[1] in MONTHS) {
+      const r = monthDay(MONTHS[g[1]], Number(g[2]), n1);
+      const len = r.usedYear ? 2 : 1;
+      return r.atom ? { atom: r.atom, len } : { err: r.err!, len };
+    }
+  }
 
   // nov 12, nov 12th, november 12 2027
   if (w0 !== null && w0 in MONTHS && n1) {
@@ -367,6 +381,27 @@ function matchCompound(t: Tok[], i: number, today: ISODate): { span?: DateSpan; 
   return resolveRange(a.atom, b.atom, today);
 }
 
+/**
+ * A length modifier glued to the front of a single atom: 'j' means that day alone
+ * ('jtod', 'jdec3'), a count means that many days ending there ('2dec5' is Dec 4 to Dec 5).
+ * Only tried once the token has failed to parse as a date on its own, so '12th' and
+ * '11/12' keep their ordinary meaning.
+ */
+function matchModifier(t: Tok[], i: number, today: ISODate): { span?: DateSpan; err?: string } | null {
+  const x = t[i];
+  if (!x || x.lit || x.caps) return null;
+  const m = x.norm.match(/^(j|\d{1,3})(.+)$/);
+  if (!m) return null;
+  const a = matchAtom([{ raw: m[2], norm: m[2], lit: false, caps: false }], 0, today);
+  if (!a || a.len !== 1) return null;
+  if ('err' in a) return { err: a.err };
+  const n = m[1] === 'j' ? 1 : Number(m[1]);
+  if (n < 1) return { err: 'A task lasts at least one day' };
+  const one = resolveSingle(a.atom, today, true);
+  if (!one.span) return { err: one.err };
+  return { span: { start: addDays(one.span.end, -(n - 1)), end: one.span.end } };
+}
+
 function matchDateAt(t: Tok[], i: number, today: ISODate): Seg | null {
   let p = i;
   const w = W(t, i);
@@ -380,7 +415,10 @@ function matchDateAt(t: Tok[], i: number, today: ISODate): Seg | null {
   if (comp) return { from: prefix ? i : p, to: p + 1, ...comp };
 
   const a = matchAtom(t, p, today);
-  if (!a) return null;
+  if (!a) {
+    const mod = matchModifier(t, p, today);
+    return mod ? { from: prefix ? i : p, to: p + 1, ...mod } : null;
+  }
   if ('err' in a) return { from: prefix ? i : p, to: p + a.len, err: a.err };
 
   const q = p + a.len;

@@ -29,7 +29,7 @@ import {
 import type { Task } from '../lib/types';
 import { store } from './store';
 import { syncStatus } from './sync';
-import { activeFilter, highlightedTask, ui } from './ui';
+import { activeFilter, PICKER_MODES, targetTasks, ui } from './ui';
 
 const WEEKS = 4;
 
@@ -73,6 +73,47 @@ export function visibleOpenTasks(): Task[] {
   return store.all().filter((t) => isOpen(t) && matchesFilter(t, f));
 }
 
+/** Every task Enter would act on, so the list and calendar can mark them all. */
+function highlightedIds(): Set<string> {
+  return new Set(targetTasks().map((t) => t.id));
+}
+
+/**
+ * Inside a mode, every row on screen is labelled t1, t2, ... so it can be named by number
+ * instead of by title. The numbers follow the order the rows are drawn in.
+ */
+export function showsTaskNumbers(): boolean {
+  return PICKER_MODES.has(ui.mode);
+}
+
+/** Resolved tasks, newest first, as the archive view lists them. */
+function archiveTasks(f: string): Task[] {
+  return store
+    .all()
+    .filter((t) => !t.deleted && t.resolvedAt && matchesFilter(t, f))
+    .sort((a, b) => (b.resolvedAt ?? 0) - (a.resolvedAt ?? 0))
+    .slice(0, 300);
+}
+
+/** The tasks on screen, in the order they are drawn: index 0 is t1. */
+export function orderedTasks(today: ISODate): Task[] {
+  if (ui.view === 'archive') return archiveTasks(activeFilter());
+  return orderedGroups(today).flatMap(([, list]) => list);
+}
+
+/** The task a 't<n>' reference names, or null. */
+export function taskByNumber(n: number, today: ISODate): Task | null {
+  return orderedTasks(today)[n - 1] ?? null;
+}
+
+/** id -> displayed number, empty outside a mode so no row shows one. */
+export function taskNumbers(today: ISODate): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!showsTaskNumbers()) return out;
+  orderedTasks(today).forEach((t, i) => out.set(t.id, i + 1));
+  return out;
+}
+
 /** The calendar only shows dated tasks; the long-term group has no days to draw. */
 function calendarTasks(): Task[] {
   return visibleOpenTasks().filter((t) => !isLongTerm(t));
@@ -80,7 +121,11 @@ function calendarTasks(): Task[] {
 
 /* ---------- list ---------- */
 
-function taskRow(t: Task, today: ISODate, hlId: string | null): string {
+export function numTag(n: number | null | undefined, cls = 't-num'): string {
+  return n == null ? '' : `<span class="${cls}">t${n}</span>`;
+}
+
+function taskRow(t: Task, today: ISODate, hl: Set<string>, num: number | null): string {
   const due = dueLabel(t, today);
   const extra = t.tags
     .slice(1)
@@ -91,26 +136,17 @@ function taskRow(t: Task, today: ISODate, hlId: string | null): string {
     ? ''
     : `<span class="t-range">${esc(fmtRange(t.start, t.end, today))}</span>
        <span class="t-due">${esc(due.text)}</span>`;
-  return `<li class="task k-${due.kind}${t.id === hlId ? ' hl' : ''}" data-id="${esc(t.id)}" draggable="true">
+  return `<li class="task k-${due.kind}${hl.has(t.id) ? ' hl' : ''}" data-id="${esc(t.id)}" draggable="true">
     <button type="button" class="t-check" tabindex="-1" data-resolve="${esc(t.id)}" aria-label="Resolve ${esc(t.title)}" title="Resolve"></button>
-    <span class="t-title">${esc(t.title)}${extra}</span>
+    <span class="t-title">${numTag(num)}${esc(t.title)}${extra}</span>
     ${dates}
   </li>`;
 }
 
-export function renderList(el: HTMLElement, today: ISODate): void {
-  if (ui.view === 'archive') return renderArchive(el, today);
-  const hl = highlightedTask()?.id ?? null;
-  const tasks = visibleOpenTasks();
-  const f = activeFilter();
-  if (!tasks.length) {
-    el.innerHTML = f
-      ? `<p class="empty">Nothing matches “${esc(f)}”. Esc clears the filter.</p>`
-      : `<p class="empty">Nothing planned. Type a task with its days, like <kbd>read ch. 4 #school mon to wed</kbd>, and press Enter.</p>`;
-    return;
-  }
+/** The list's sections, in the order they are drawn. Numbering and rendering share it. */
+function orderedGroups(today: ISODate): Array<[string, Task[]]> {
   const groups = new Map<string, Task[]>();
-  for (const t of tasks) {
+  for (const t of visibleOpenTasks()) {
     const g = groupOf(t);
     if (!groups.has(g)) groups.set(g, []);
     groups.get(g)!.push(t);
@@ -120,33 +156,44 @@ export function renderList(el: HTMLElement, today: ISODate): void {
   // untimed tasks can't be ranked by urgency, so they keep the order they were added in
   for (const [g, list] of groups)
     list.sort(g === LONG_TERM ? (a, b) => a.createdAt - b.createdAt : (a, b) => compareUrgency(a, b, today));
-  const ordered = [...groups.entries()].sort((a, b) => {
+  return [...groups.entries()].sort((a, b) => {
     const byGroup = compareGroups(a[0], b[0]);
     if (byGroup) return byGroup;
     // only two unrecognized groups reach here, and an empty one only exists mid-drag
     if (!a[1].length || !b[1].length) return a[1].length ? -1 : b[1].length ? 1 : 0;
     return compareUrgency(a[1][0], b[1][0], today) || a[0].localeCompare(b[0]);
   });
+}
+
+export function renderList(el: HTMLElement, today: ISODate): void {
+  if (ui.view === 'archive') return renderArchive(el, today);
+  const hl = highlightedIds();
+  const f = activeFilter();
+  const ordered = orderedGroups(today);
+  if (!ordered.some(([, list]) => list.length)) {
+    el.innerHTML = f
+      ? `<p class="empty">Nothing matches “${esc(f)}”. Esc clears the filter.</p>`
+      : `<p class="empty">Nothing planned. Type a task with its days, like <kbd>read ch. 4 #school mon to wed</kbd>, and press Enter.</p>`;
+    return;
+  }
+  const nums = taskNumbers(today);
   el.innerHTML =
     (f ? `<p class="filter-note">Filtered by “${esc(f)}”</p>` : '') +
     ordered
       .map(
         ([g, list]) => `<section class="group${list.length ? '' : ' empty-group'}" style="${colorVars(g)}" data-group="${esc(g)}">
           <h2 class="group-head"><span class="dot"></span>${esc(g)}<span class="count">${list.length || ''}</span></h2>
-          <ul>${list.map((t) => taskRow(t, today, hl)).join('')}</ul>
+          <ul>${list.map((t) => taskRow(t, today, hl, nums.get(t.id) ?? null)).join('')}</ul>
         </section>`,
       )
       .join('');
 }
 
 function renderArchive(el: HTMLElement, today: ISODate): void {
-  const hl = highlightedTask()?.id ?? null;
+  const hl = highlightedIds();
   const f = activeFilter();
-  const done = store
-    .all()
-    .filter((t) => !t.deleted && t.resolvedAt && matchesFilter(t, f))
-    .sort((a, b) => (b.resolvedAt ?? 0) - (a.resolvedAt ?? 0))
-    .slice(0, 300);
+  const done = archiveTasks(f);
+  const nums = taskNumbers(today);
   const head = `<h2 class="archive-head">Resolved</h2><p class="hint">Type <kbd>reopen</kbd> to bring one back. Esc returns to your plan.</p>`;
   if (!done.length) {
     el.innerHTML = head + `<p class="empty">No resolved tasks yet.</p>`;
@@ -156,8 +203,8 @@ function renderArchive(el: HTMLElement, today: ISODate): void {
     head +
     `<ul class="archive">${done
       .map(
-        (t) => `<li class="task k-done${t.id === hl ? ' hl' : ''}" data-id="${esc(t.id)}" style="${colorVars(groupOf(t))}">
-          <span class="t-title"><span class="dot"></span>${esc(t.title)}</span>
+        (t) => `<li class="task k-done${hl.has(t.id) ? ' hl' : ''}" data-id="${esc(t.id)}" style="${colorVars(groupOf(t))}">
+          <span class="t-title"><span class="dot"></span>${numTag(nums.get(t.id) ?? null)}${esc(t.title)}</span>
           <span class="t-range">${isLongTerm(t) ? '' : esc(fmtRange(t.start, t.end, today))}</span>
           <span class="t-due">${esc(dueLabel(t, today).text)}</span>
         </li>`,
@@ -240,7 +287,7 @@ export function renderCalendar(el: HTMLElement, today: ISODate): void {
   const first = addDays(startOfWeek(today), ui.calOffset * 7);
   const last = addDays(first, WEEKS * 7 - 1);
   const tasks = calendarTasks();
-  const hl = highlightedTask()?.id ?? null;
+  const hl = highlightedIds();
 
   let weeks = '';
   for (let w = 0; w < WEEKS; w++) {
@@ -265,7 +312,7 @@ export function renderCalendar(el: HTMLElement, today: ISODate): void {
           s.contL ? 'cl' : '',
           s.contR ? 'cr' : '',
           s.t.start > today ? 'future' : '',
-          s.t.id === hl ? 'hl' : '',
+          hl.has(s.t.id) ? 'hl' : '',
         ]
           .filter(Boolean)
           .join(' ');
@@ -346,17 +393,21 @@ export const HELP_HTML = `
     <dt><kbd>read more lt</kbd></dt><dd>Long term: no dates, no calendar. Always at the bottom of the list.</dd>
     <dt><kbd>call mom on fri</kbd></dt><dd>Friday only</dd>
     <dt><kbd>mon to fri</kbd> <kbd>mon-fri</kbd></dt><dd>A range. If this week’s already ended, it means next week.</dd>
-    <dt><kbd>today</kbd> <kbd>tom</kbd> <kbd>next mon</kbd></dt><dd>Single days</dd>
-    <dt><kbd>nov 12</kbd> <kbd>11/12</kbd> <kbd>12th</kbd></dt><dd>Dates, month first</dd>
+    <dt><kbd>tod</kbd> <kbd>tom</kbd> <kbd>next mon</kbd></dt><dd>Single days. <kbd>tod</kbd> and <kbd>today</kbd> are the same.</dd>
+    <dt><kbd>nov 12</kbd> <kbd>nov12</kbd> <kbd>11/12</kbd> <kbd>12th</kbd></dt><dd>Dates, month first. The space is optional.</dd>
+    <dt><kbd>jtod</kbd> <kbd>jtmrw</kbd> <kbd>jdec3</kbd></dt><dd>Just that one day, start and end</dd>
+    <dt><kbd>2dec5</kbd> <kbd>3fri</kbd></dt><dd>That many days, ending there. <kbd>2dec5</kbd> is Dec 4 to Dec 5.</dd>
     <dt><kbd>in 3d</kbd> <kbd>in 2 weeks</kbd></dt><dd>Relative</dd>
     <dt><kbd>this week</kbd> <kbd>next week</kbd> <kbd>weekend</kbd></dt><dd>Whole periods</dd>
     <dt><kbd>\\sat</kbd> <kbd>"SAT prep"</kbd></dt><dd>Keep a word as text. ALL CAPS words are never dates.</dd>
   </dl>
   <h2>Commands</h2>
   <dl>
-    <dt><kbd>res</kbd> name</dt><dd>Resolve. Stays in resolve mode so you can clear several.</dd>
+    <dt><kbd>res</kbd> name</dt><dd>Resolve, then leave the mode. <kbd>res t3, t7</kbd> clears both at once.</dd>
     <dt><kbd>del</kbd> name</dt><dd>Delete without resolving</dd>
+    <dt><kbd>bump</kbd> name</dt><dd>Pull an overdue task onto today, starting and ending today</dd>
     <dt><kbd>mv</kbd> name thu to sat</dt><dd>Reschedule</dd>
+    <dt><kbd>ras</kbd> eca name</dt><dd>Relabel: the new label comes first. A long-term task also needs a deadline, as in <kbd>ras eca name dec5-dec12</kbd>.</dd>
     <dt><kbd>ren</kbd> name &gt; new name</dt><dd>Rename. Add #tags to regroup.</dd>
     <dt><kbd>/</kbd>text</dt><dd>Filter the list and calendar. <kbd>/#school</kbd> filters by group.</dd>
     <dt><kbd>done</kbd>, <kbd>reopen</kbd> name</dt><dd>See resolved tasks, bring one back</dd>
@@ -368,6 +419,11 @@ export const HELP_HTML = `
     <dt>The circle on a task</dt><dd>Resolve it, without typing anything</dd>
     <dt>Drag a task onto a group</dt><dd>Moves it there. Dragging onto <kbd>lt</kbd> drops its dates; dragging out makes it due today.</dd>
     <dt>Click a task</dt><dd>Opens resolve mode with that task picked</dd>
+  </dl>
+  <h2>Naming tasks inside a mode</h2>
+  <dl>
+    <dt><kbd>t1</kbd> <kbd>t2</kbd> ...</dt><dd>Every row shows a number while a mode is open. Type it instead of the name.</dd>
+    <dt><kbd>res t3, t18, t4</kbd></dt><dd>Commas name several. Works for <kbd>res</kbd>, <kbd>del</kbd>, <kbd>bump</kbd>, <kbd>ras</kbd> and <kbd>reopen</kbd>.</dd>
   </dl>
   <h2>Keys</h2>
   <dl>

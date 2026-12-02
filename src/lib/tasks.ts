@@ -33,15 +33,19 @@ export function overdueDays(t: Task, today: ISODate): number {
   return isOpen(t) && !isLongTerm(t) && t.end < today ? diffDays(today, t.end) : 0;
 }
 
+/** The tags a task carries once `group` is its group: the old group goes, the rest ride along. */
+export function regroupTags(t: Task, group: string): string[] {
+  const from = groupOf(t);
+  return [group, ...t.tags.filter((x) => x !== group && x !== from && x !== LONG_TERM)];
+}
+
 /**
  * Move a task into `group`: it becomes the first tag, and the old group is dropped.
  * Leaving the long-term group is the one case that needs dates, since it never had real ones.
  */
 export function regroup(t: Task, group: string, today: ISODate): Partial<Task> | null {
-  const from = groupOf(t);
-  if (from === group) return null;
-  // the old group goes; tags that merely rode along stay
-  const tags = [group, ...t.tags.filter((x) => x !== group && x !== from && x !== LONG_TERM)];
+  if (groupOf(t) === group) return null;
+  const tags = regroupTags(t, group);
   if (isLongTerm(t)) return { tags, start: today, end: today };
   return { tags };
 }

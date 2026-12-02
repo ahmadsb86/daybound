@@ -13,6 +13,7 @@ import {
   LONG_TERM,
   overdueDays,
   regroup,
+  regroupTags,
   spanDays,
 } from './lib/tasks';
 import type { Task } from './lib/types';
@@ -21,9 +22,12 @@ import {
   esc,
   HELP_HTML,
   highlightText,
+  numTag,
   renderCalendar,
   renderFooter,
   renderList,
+  taskByNumber,
+  taskNumbers,
   visibleOpenTasks,
 } from './app/render';
 import { newId, store } from './app/store';
@@ -36,7 +40,15 @@ import {
   syncNow,
   syncStatus,
 } from './app/sync';
-import { MODE_LABEL, PICKER_MODES, ui, type Mode, type Suggestion } from './app/ui';
+import {
+  MODE_LABEL,
+  MULTI_MODES,
+  PICKER_MODES,
+  targetTasks,
+  ui,
+  type Mode,
+  type Suggestion,
+} from './app/ui';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
 const input = $<HTMLInputElement>('#cmd');
@@ -55,7 +67,15 @@ let showErrors = false;
 let viewBeforeReopen: 'main' | 'archive' = 'main';
 let flashTimer: ReturnType<typeof setTimeout> | undefined;
 
-const PREFIX: Record<string, Mode> = { res: 'res', del: 'del', mv: 'mv', ren: 'ren', reopen: 'reopen' };
+const PREFIX: Record<string, Mode> = {
+  res: 'res',
+  del: 'del',
+  mv: 'mv',
+  ren: 'ren',
+  ras: 'ras',
+  bump: 'bump',
+  reopen: 'reopen',
+};
 
 const PLACEHOLDER: Record<Mode, string> = {
   add: 'Add a task: essay #school mon to fri',
@@ -63,6 +83,8 @@ const PLACEHOLDER: Record<Mode, string> = {
   del: 'Which task should go?',
   mv: 'Task name, then the new dates',
   ren: 'Task name > new name',
+  ras: 'New label first, then the task: eca essay',
+  bump: 'Which task should move to today?',
   reopen: 'Which task should come back?',
   filter: 'Filter by name or #group',
 };
@@ -133,11 +155,20 @@ function tagFrequency(): string[] {
   return [...used, ...[...AUTO_TAGS].filter((t) => !count.has(t))];
 }
 
+/** A bare tag word, the shape #tags and labels share. */
+const LABEL_RE = /^[\p{L}\p{N}_-]+$/u;
+
 /* ---------- picker ---------- */
+
+/** 't3': a row named by the number the list shows next to it inside a mode. */
+const TASK_REF_RE = /^t(\d{1,3})$/;
 
 function pickerQuery(): { text: string; tags: string[] } {
   let q = ui.value;
-  if (ui.mode === 'ren' || ui.mode === 'mv') {
+  if (ui.mode === 'ras') {
+    // the label comes first, and a trailing deadline belongs to the new dates, not the name
+    q = rasParts().query;
+  } else if (ui.mode === 'ren' || ui.mode === 'mv') {
     const gt = q.indexOf('>');
     if (gt >= 0) q = q.slice(0, gt);
     else if (ui.mode === 'mv') {
@@ -157,18 +188,68 @@ function isArmed(): boolean {
   return !!q.text || q.tags.length > 0 || ui.navigated;
 }
 
+/** The tasks a mode can act on: open ones, or resolved ones for reopen. */
+function pickerPool(tags: string[]): Task[] {
+  const wantResolved = ui.mode === 'reopen';
+  return store
+    .all()
+    .filter((t) => !t.deleted && (wantResolved ? !!t.resolvedAt : !t.resolvedAt))
+    // bumping means changing dates, which a long-term task does not have
+    .filter((t) => ui.mode !== 'bump' || !isLongTerm(t))
+    .filter((t) => tags.every((tg) => t.tags.some((x) => x.startsWith(tg))));
+}
+
+/** One comma-separated piece of a query: a 't3' reference, or the best match by name. */
+function matchOne(part: string, pool: Task[]): Task | null {
+  const ref = part.match(TASK_REF_RE);
+  if (ref) {
+    const t = taskByNumber(Number(ref[1]), today);
+    return t && pool.includes(t) ? t : null;
+  }
+  let best: Suggestion | null = null;
+  for (const task of pool) {
+    const r = fuzzy(part, task.title);
+    if (!r) continue;
+    if (!best || r.score > best.score || (r.score === best.score && compareUrgency(task, best.task, today) < 0)) {
+      best = { task, ranges: r.ranges, score: r.score };
+    }
+  }
+  return best?.task ?? null;
+}
+
 function computeSuggestions(): void {
   if (!PICKER_MODES.has(ui.mode)) {
     ui.suggestions = [];
     ui.armed = false;
+    ui.multi = false;
     return;
   }
   const { text, tags } = pickerQuery();
   const wantResolved = ui.mode === 'reopen';
-  const pool = store
-    .all()
-    .filter((t) => !t.deleted && (wantResolved ? !!t.resolvedAt : !t.resolvedAt))
-    .filter((t) => tags.every((tg) => t.tags.some((x) => x.startsWith(tg))));
+  const pool = pickerPool(tags);
+
+  // 't3' or 'essay, milk' name their tasks outright, so the list is the targets, not a ranking
+  const parts = text.split(',').map((x) => x.trim()).filter(Boolean);
+  ui.multi = parts.length > 1 || (parts.length === 1 && TASK_REF_RE.test(parts[0]));
+  if (ui.multi) {
+    const seen = new Set<string>();
+    const named: Suggestion[] = [];
+    let allFound = true;
+    for (const part of parts) {
+      const task = matchOne(part, pool);
+      if (!task) allFound = false;
+      else if (!seen.has(task.id)) {
+        seen.add(task.id);
+        named.push({ task, ranges: [], score: 0 });
+      }
+    }
+    ui.suggestions = named.slice(0, 20);
+    ui.selected = 0;
+    ui.navigated = false;
+    ui.armed = allFound && named.length > 0;
+    return;
+  }
+
   let out: Suggestion[];
   if (!text) {
     out = pool.map((task) => ({ task, ranges: [], score: 0 }));
@@ -205,6 +286,30 @@ function mvTarget(): { span?: DateSpan; err?: string } {
   if (p.span) return { span: p.span };
   if (p.error && p.dateText) return { err: p.error };
   return { err: 'Add the new dates, like thu to sat' };
+}
+
+/**
+ * 'ras <label> <task>' relabels, and 'ras <label> <task> <dates>' also reschedules, which a
+ * long-term task needs since it has no dates to keep. The label is the first word; whatever
+ * date phrase trails the rest is the new deadline, and the words left over name the task.
+ */
+function rasParts(): { label: string; query: string; span?: DateSpan; dateErr?: string } {
+  const m = ui.value.match(/^\s*(\S+)([\s\S]*)$/);
+  if (!m) return { label: '', query: '' };
+  // a row number in first place means the label and the task were typed the wrong way round
+  const label = TASK_REF_RE.test(m[1].toLowerCase()) ? '' : m[1].replace(/^#/, '').toLowerCase();
+  if (!m[2].trim()) return { label, query: '' };
+  const p = parseInput(m[2], today);
+  return { label, query: p.title, span: p.span, dateErr: p.dateText ? p.error : undefined };
+}
+
+/** The patch that puts `t` in `label`, or null when it is long term and no deadline was given. */
+function rasPatch(t: Task, label: string, span?: DateSpan): Partial<Task> | null {
+  const tags = regroupTags(t, label);
+  // the stored dates of a long-term task are never read, so entering lt leaves them alone
+  if (label === LONG_TERM) return { tags };
+  if (span) return { tags, start: span.start, end: span.end };
+  return isLongTerm(t) ? null : { tags };
 }
 
 function renTarget(): { title: string; tags: string[] } | null {
@@ -285,14 +390,36 @@ function renderAssist(): void {
     const t = mvTarget();
     const sel = ui.suggestions[ui.selected]?.task;
     html = t.span
-      ? `<p class="cmd-hint">${sel && isArmed() ? `Move “${esc(sel.title)}” to` : 'New dates:'} <span class="pv-when">${esc(fmtRangeLong(t.span.start, t.span.end, today))}</span></p>`
+      ? `<p class="cmd-hint">${sel && ui.armed ? `Move “${esc(sel.title)}” to` : 'New dates:'} <span class="pv-when">${esc(fmtRangeLong(t.span.start, t.span.end, today))}</span></p>`
       : `<p class="cmd-hint"><span class="pv-err${showErrors || ui.value.includes('>') ? ' hard' : ''}">${esc(t.err ?? '')}</span></p>`;
   } else if (ui.mode === 'ren') {
     const r = renTarget();
     const sel = ui.suggestions[ui.selected]?.task;
     html = r
-      ? `<p class="cmd-hint">Rename ${sel && isArmed() ? `“${esc(sel.title)}”` : ''} to <span class="pv-title">${esc(r.title || sel?.title || '')}</span>${r.tags.map((t) => ` <span class="pv-tag" style="${colorVars(t)}">${esc(t)}</span>`).join('')}</p>`
+      ? `<p class="cmd-hint">Rename ${sel && ui.armed ? `“${esc(sel.title)}”` : ''} to <span class="pv-title">${esc(r.title || sel?.title || '')}</span>${r.tags.map((t) => ` <span class="pv-tag" style="${colorVars(t)}">${esc(t)}</span>`).join('')}</p>`
       : `<p class="cmd-hint">Pick the task, then type <kbd>&gt;</kbd> and the new name.</p>`;
+  } else if (ui.mode === 'ras') {
+    const r = rasParts();
+    const targets = targetTasks();
+    const who = targets.length === 1 ? `“${esc(targets[0].title)}”` : targets.length ? `${targets.length} tasks` : 'the task';
+    if (!LABEL_RE.test(r.label)) {
+      html = `<p class="cmd-hint"><span class="pv-err${showErrors ? ' hard' : ''}">Start with the new label, like <kbd>eca</kbd></span></p>`;
+    } else if (r.dateErr) {
+      html = `<p class="cmd-hint"><span class="pv-err hard">${esc(r.dateErr)}</span></p>`;
+    } else {
+      const needsDates = targets.some((t) => isLongTerm(t)) && !r.span;
+      const when = r.span
+        ? ` and move it to <span class="pv-when">${esc(fmtRangeLong(r.span.start, r.span.end, today))}</span>`
+        : needsDates
+          ? ` <span class="pv-err hard">— long term, so add a deadline like dec5-dec12</span>`
+          : '';
+      html = `<p class="cmd-hint">Label ${who} <span class="pv-tag" style="${colorVars(r.label)}">${esc(r.label)}</span>${when}</p>`;
+    }
+  } else if (ui.mode === 'bump') {
+    const targets = targetTasks();
+    html = targets.length
+      ? `<p class="cmd-hint">Move ${targets.length === 1 ? `“${esc(targets[0].title)}”` : `${targets.length} tasks`} to <span class="pv-when">today</span>, starting and ending today.</p>`
+      : `<p class="cmd-hint">Pick an overdue task to pull onto today.</p>`;
   } else {
     html = flashHtml();
   }
@@ -306,28 +433,48 @@ function renderPicker(): void {
     return;
   }
   picker.hidden = false;
-  const armed = isArmed();
-  const verb: Record<string, string> = { res: 'resolves', del: 'deletes', mv: 'moves', ren: 'renames', reopen: 'reopens' };
+  const verb: Record<string, string> = {
+    res: 'resolves',
+    del: 'deletes',
+    mv: 'moves',
+    ren: 'renames',
+    ras: 'relabels',
+    bump: 'bumps',
+    reopen: 'reopens',
+  };
+  const nums = taskNumbers(today);
   if (!ui.suggestions.length) {
     const q = pickerQuery();
-    const what = ui.mode === 'reopen' ? 'resolved' : 'open';
+    const what = ui.mode === 'reopen' ? 'resolved' : ui.mode === 'bump' ? 'dated' : 'open';
     picker.innerHTML = `<p class="p-empty">${q.text || q.tags.length ? `No ${what} task matches.` : `No ${what} tasks.`}</p>`;
     return;
   }
+  // a query that named its tasks has no highlighted row: every row is a target
+  const multi = ui.multi && MULTI_MODES.has(ui.mode);
   const rows = ui.suggestions
     .map((s, i) => {
       const due = dueLabel(s.task, today);
-      return `<li class="${armed && i === ui.selected ? 'sel' : ''}" data-i="${i}" style="${colorVars(groupOf(s.task))}">
+      const sel = ui.armed && (multi || i === ui.selected);
+      return `<li class="${sel ? 'sel' : ''}" data-i="${i}" style="${colorVars(groupOf(s.task))}">
         <span class="dot"></span>
-        <span class="p-title">${highlightText(s.task.title, s.ranges)}</span>
+        <span class="p-title">${numTag(nums.get(s.task.id), 'p-num')}${highlightText(s.task.title, s.ranges)}</span>
         <span class="p-group">${esc(groupOf(s.task))}</span>
         <span class="p-due k-${due.kind}">${esc(due.text)}</span>
       </li>`;
     })
     .join('');
-  const hint = armed
-    ? `<kbd>Enter</kbd> ${verb[ui.mode]} the highlighted task. <kbd>↑</kbd><kbd>↓</kbd> picks another.`
-    : `Start typing any part of the name. <kbd>↓</kbd> picks from the list.`;
+  let hint: string;
+  if (multi) {
+    hint = ui.armed
+      ? `<kbd>Enter</kbd> ${verb[ui.mode]} all ${ui.suggestions.length === 1 ? 'of it' : `${ui.suggestions.length} of them`}.`
+      : `Nothing matches part of that list.`;
+  } else if (ui.armed) {
+    hint = `<kbd>Enter</kbd> ${verb[ui.mode]} the highlighted task. <kbd>↑</kbd><kbd>↓</kbd> picks another.`;
+  } else {
+    hint = MULTI_MODES.has(ui.mode)
+      ? `Type part of a name, or a row number like <kbd>t3</kbd>. Commas take several.`
+      : `Start typing any part of the name. <kbd>↓</kbd> picks from the list.`;
+  }
   picker.innerHTML = `<ul>${rows}</ul><p class="p-hint">${hint} <kbd>Esc</kbd> leaves.</p>`;
 }
 
@@ -472,36 +619,83 @@ async function submitAdd(): Promise<void> {
   afterAction();
 }
 
+/** "“essay”" for one task, "3 tasks" for several. */
+function names(ts: Task[]): string {
+  return ts.length === 1 ? `“${ts[0].title}”` : `${ts.length} tasks`;
+}
+
 function submitPicker(): void {
-  const s = ui.suggestions[ui.selected];
-  if (!isArmed() || !s) {
+  const targets = targetTasks();
+  if (!ui.armed || !targets.length) {
     shake();
     return;
   }
-  const t = s.task;
+  const t = targets[0];
   switch (ui.mode) {
-    case 'res':
+    case 'res': {
+      // resolve mode closes itself: a comma list already clears several in one go
+      const at = Date.now();
+      setMode('add');
       clearInput();
-      store.commit(`resolved “${t.title}”`, [store.update(t, { resolvedAt: Date.now() })]);
-      flash(`Resolved “${t.title}”. Type u to undo.`);
+      store.commit(`resolved ${names(targets)}`, targets.map((x) => store.update(x, { resolvedAt: at })));
+      flash(`Resolved ${names(targets)}. Type u to undo.`);
       break;
+    }
     case 'del':
       clearInput();
-      store.commit(`deleted “${t.title}”`, [store.update(t, { deleted: true })]);
-      flash(`Deleted “${t.title}”. Type u to undo.`);
+      store.commit(`deleted ${names(targets)}`, targets.map((x) => store.update(x, { deleted: true })));
+      flash(`Deleted ${names(targets)}. Type u to undo.`);
       break;
+    case 'bump': {
+      setMode('add');
+      clearInput();
+      store.commit(
+        `bumped ${names(targets)}`,
+        targets.map((x) => store.update(x, { start: today, end: today })),
+      );
+      flash(`Bumped ${names(targets)} to today. Type u to undo.`);
+      break;
+    }
+    case 'ras': {
+      const r = rasParts();
+      if (!LABEL_RE.test(r.label) || r.dateErr) {
+        showErrors = true;
+        shake();
+        renderInputArea();
+        return;
+      }
+      const patches = targets.map((x) => ({ task: x, patch: rasPatch(x, r.label, r.span) }));
+      const stuck = patches.find((x) => !x.patch);
+      if (stuck) {
+        shake();
+        flash(
+          `“${stuck.task.title}” is long term, so give it a deadline too: ras ${r.label} ${stuck.task.title} dec5-dec12`,
+          'err',
+          7000,
+        );
+        renderInputArea();
+        return;
+      }
+      setMode('add');
+      clearInput();
+      store.commit(`relabelled ${names(targets)}`, patches.map((x) => store.update(x.task, x.patch!)));
+      flash(
+        `Labelled ${names(targets)} ${r.label}${r.span ? `, ${fmtRange(r.span.start, r.span.end, today)}` : ''}. Type u to undo.`,
+      );
+      break;
+    }
     case 'reopen': {
       clearInput();
-      const reopened = store.update(t, { resolvedAt: null });
-      store.commit(`reopened “${t.title}”`, [reopened]);
-      const over = overdueDays(reopened, today);
-      flash(`Reopened “${t.title}”.${over ? ` Its days ended ${over}d ago, so it shows as overdue.` : ''}`);
+      const reopened = targets.map((x) => store.update(x, { resolvedAt: null }));
+      store.commit(`reopened ${names(targets)}`, reopened);
+      const over = reopened.length === 1 ? overdueDays(reopened[0], today) : 0;
+      flash(`Reopened ${names(targets)}.${over ? ` Its days ended ${over}d ago, so it shows as overdue.` : ''}`);
       break;
     }
     case 'mv': {
       if (isLongTerm(t)) {
         shake();
-        flash(`“${t.title}” is long term, so it has no dates to move. Use ren to drop its #lt tag first.`, 'err');
+        flash(`“${t.title}” is long term, so it has no dates to move. Use ras to give it a label and a deadline.`, 'err', 7000);
         renderInputArea();
         return;
       }

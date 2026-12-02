@@ -12,6 +12,7 @@ import {
   overdueDays,
   PALETTE,
   regroup,
+  regroupTags,
 } from '../src/lib/tasks';
 import type { Task } from '../src/lib/types';
 
@@ -79,6 +80,43 @@ describe('single dates are deadlines unless "on"', () => {
     expect(span('x weekend', SUN)).toBe('2026-11-08..2026-11-08');
     expect(span('x next weekend')).toBe('2026-11-14..2026-11-15');
     expect(span('x this month')).toBe('2026-11-04..2026-11-30');
+  });
+});
+
+describe('date shortcuts', () => {
+  it('tod is today', () => {
+    expect(span('x tod')).toBe('2026-11-04..2026-11-04');
+    expect(span('x jtod')).toBe('2026-11-04..2026-11-04');
+  });
+  it('a month needs no space before the day', () => {
+    expect(span('x nov20')).toBe('2026-11-04..2026-11-20');
+    expect(span('x nov20th')).toBe('2026-11-04..2026-11-20');
+    expect(span('x dec5-dec12')).toBe('2026-12-05..2026-12-12');
+    expect(span('x nov12 to nov20')).toBe('2026-11-12..2026-11-20');
+    expect(span('x nov5 2027')).toBe('2026-11-04..2027-11-05');
+    expect(span('x nov31')).toMatch(/^ERR/);
+  });
+  it('j makes it a single day', () => {
+    expect(span('x jtmrw')).toBe('2026-11-05..2026-11-05');
+    expect(span('x jdec3')).toBe('2026-12-03..2026-12-03');
+    expect(span('x jmon')).toBe('2026-11-09..2026-11-09');
+    expect(span('x jnov31')).toMatch(/^ERR/);
+  });
+  it('a count before a date is the length, ending there', () => {
+    expect(span('x 2dec5')).toBe('2026-12-04..2026-12-05');
+    expect(span('x 3nov20')).toBe('2026-11-18..2026-11-20');
+    expect(span('x 2tmrw')).toBe('2026-11-04..2026-11-05');
+    expect(span('x 0dec5')).toMatch(/^ERR/);
+  });
+  it('leaves the plain forms alone', () => {
+    expect(span('x 12th')).toBe('2026-11-04..2026-11-12');
+    expect(span('x 11/12')).toBe('2026-11-04..2026-11-12');
+    expect(span('x 2026-11-12')).toBe('2026-11-04..2026-11-12');
+    expect(span('x in 3d')).toBe('2026-11-04..2026-11-07');
+  });
+  it('the modifier words leave the name', () => {
+    expect(parseInput('read book jdec3', WED).title).toBe('read book');
+    expect(parseInput('read book tod', WED).title).toBe('read book');
   });
 });
 
@@ -266,6 +304,25 @@ describe('regroup (dragging a task into a group)', () => {
   });
   it('dragging into long term keeps the stored dates, which stop being read', () => {
     expect(regroup(task(['aca']), 'lt', WED)).toEqual({ tags: ['lt'] });
+  });
+});
+
+describe('regroupTags (relabelling with ras)', () => {
+  const t = (tags: string[]): Task => ({
+    id: 'a', title: 'x', tags, start: '2026-11-04', end: '2026-11-06',
+    createdAt: 0, updatedAt: 0, resolvedAt: null, deleted: false,
+  });
+  it('puts the new label first and drops the old group', () => {
+    expect(regroupTags(t(['aca', 'exam']), 'eca')).toEqual(['eca', 'exam']);
+  });
+  it('promotes a label the task already carried', () => {
+    expect(regroupTags(t(['aca', 'eca']), 'eca')).toEqual(['eca']);
+  });
+  it('drops lt, since a labelled task is dated again', () => {
+    expect(regroupTags(t(['exam', 'lt']), 'eca')).toEqual(['eca', 'exam']);
+  });
+  it('is a no-op in shape when the label is unchanged', () => {
+    expect(regroupTags(t(['aca', 'exam']), 'aca')).toEqual(['aca', 'exam']);
   });
 });
 

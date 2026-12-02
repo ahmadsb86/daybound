@@ -1,8 +1,11 @@
 import type { Task } from '../lib/types';
 
-export type Mode = 'add' | 'res' | 'del' | 'mv' | 'ren' | 'reopen' | 'filter';
+export type Mode = 'add' | 'res' | 'del' | 'mv' | 'ren' | 'ras' | 'bump' | 'reopen' | 'filter';
 
-export const PICKER_MODES: ReadonlySet<Mode> = new Set(['res', 'del', 'mv', 'ren', 'reopen']);
+export const PICKER_MODES: ReadonlySet<Mode> = new Set(['res', 'del', 'mv', 'ren', 'ras', 'bump', 'reopen']);
+
+/** Modes that act on every task named, so 'res t3, t7' clears both at once. */
+export const MULTI_MODES: ReadonlySet<Mode> = new Set(['res', 'del', 'ras', 'bump', 'reopen']);
 
 export const MODE_LABEL: Record<Mode, string> = {
   add: '',
@@ -10,6 +13,8 @@ export const MODE_LABEL: Record<Mode, string> = {
   del: 'delete',
   mv: 'move',
   ren: 'rename',
+  ras: 'relabel',
+  bump: 'bump',
   reopen: 'reopen',
   filter: 'filter',
 };
@@ -31,6 +36,8 @@ export const ui = {
   navigated: false,
   /** a query was typed or a row was picked, so Enter will act on the highlighted row */
   armed: false,
+  /** the query named tasks explicitly (by id or comma list), so every suggestion is a target */
+  multi: false,
   /** locked filter from "/text" + Enter */
   filter: '',
   view: 'main' as 'main' | 'archive',
@@ -49,7 +56,9 @@ export function activeFilter(): string {
   return ui.mode === 'filter' ? ui.value.trim() : ui.filter;
 }
 
-export function highlightedTask(): Task | null {
-  if (!PICKER_MODES.has(ui.mode) || !ui.armed) return null;
-  return ui.suggestions[ui.selected]?.task ?? null;
+/** The tasks Enter would act on: all of them when the query named them, else the highlighted row. */
+export function targetTasks(): Task[] {
+  if (!PICKER_MODES.has(ui.mode) || !ui.armed) return [];
+  if (ui.multi && MULTI_MODES.has(ui.mode)) return ui.suggestions.map((s) => s.task);
+  return ui.suggestions[ui.selected] ? [ui.suggestions[ui.selected].task] : [];
 }

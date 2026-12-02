@@ -497,6 +497,22 @@ kbd {
   font-size: 0.86em;
 }
 
+/* row numbers: only drawn inside a mode, where a task can be named as t3 */
+.t-num,
+.p-num {
+  display: inline-block;
+  min-width: 1.6rem;
+  margin-right: 0.35rem;
+  color: var(--faint);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.task.hl .t-num,
+.picker li.sel .p-num {
+  color: var(--muted);
+}
+
 .t-range {
   color: var(--faint);
   font-size: 0.82rem;
