@@ -86,7 +86,7 @@ describe('single dates are deadlines unless "on"', () => {
 describe('date shortcuts', () => {
   it('tod is today', () => {
     expect(span('x tod')).toBe('2026-11-04..2026-11-04');
-    expect(span('x jtod')).toBe('2026-11-04..2026-11-04');
+    expect(span('x on tod')).toBe('2026-11-04..2026-11-04');
   });
   it('a month needs no space before the day', () => {
     expect(span('x nov20')).toBe('2026-11-04..2026-11-20');
@@ -96,11 +96,10 @@ describe('date shortcuts', () => {
     expect(span('x nov5 2027')).toBe('2026-11-04..2027-11-05');
     expect(span('x nov31')).toMatch(/^ERR/);
   });
-  it('j makes it a single day', () => {
-    expect(span('x jtmrw')).toBe('2026-11-05..2026-11-05');
-    expect(span('x jdec3')).toBe('2026-12-03..2026-12-03');
-    expect(span('x jmon')).toBe('2026-11-09..2026-11-09');
-    expect(span('x jnov31')).toMatch(/^ERR/);
+  it('a j prefix is not a date: "on" is how a single day is written', () => {
+    expect(span('x jdec3')).toMatch(/^ERR/);
+    expect(parseInput('x jdec3', WED).title).toBe('x jdec3');
+    expect(span('x on dec3')).toBe('2026-12-03..2026-12-03');
   });
   it('a count before a date is the length, ending there', () => {
     expect(span('x 2dec5')).toBe('2026-12-04..2026-12-05');
@@ -114,8 +113,8 @@ describe('date shortcuts', () => {
     expect(span('x 2026-11-12')).toBe('2026-11-04..2026-11-12');
     expect(span('x in 3d')).toBe('2026-11-04..2026-11-07');
   });
-  it('the modifier words leave the name', () => {
-    expect(parseInput('read book jdec3', WED).title).toBe('read book');
+  it('the shortcut words leave the name', () => {
+    expect(parseInput('read book 2dec5', WED).title).toBe('read book');
     expect(parseInput('read book tod', WED).title).toBe('read book');
   });
 });

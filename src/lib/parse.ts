@@ -20,13 +20,13 @@ import { AUTO_TAGS, LONG_TERM } from './tasks.js';
  *   phrase  := [from|on|by|due] atom [connector atom]
  *            | period                       (this week, next week, weekend, this month, ...)
  *            | atom-atom                    (mon-fri, 12th-20th as one token)
- *            | modifier atom                 (jdec3, jtod, 2dec5)
+ *            | count atom                    (2dec5)
  *   atom    := today | tod | tom | mon..sun | this fri | next fri | nov 12 | nov12 | 12 nov
  *            | 11/12 | 12th | 2026-11-12 | in 3d | in 2 weeks
  *
  * A lone atom means "from today through that day" (a deadline). "on fri" means that day only.
- * A modifier glued to the front of an atom sets the length instead: 'j' is one day only
- * (jtod, jtmrw, jdec3), and a count is that many days ending there (2dec5 is Dec 4 to Dec 5).
+ * A count glued to the front of an atom gives the length instead, ending on that day:
+ * '2dec5' is Dec 4 to Dec 5. 'on dec5' is the way to say a single day.
  * Ranges whose words repeat (weekdays, month days) pick the occurrence that has not ended yet,
  * so "mon to fri" typed on a Wednesday is the week in progress, and on Saturday it is next week.
  * If several date phrases appear, the last one counts and the others stay in the name.
@@ -382,20 +382,19 @@ function matchCompound(t: Tok[], i: number, today: ISODate): { span?: DateSpan; 
 }
 
 /**
- * A length modifier glued to the front of a single atom: 'j' means that day alone
- * ('jtod', 'jdec3'), a count means that many days ending there ('2dec5' is Dec 4 to Dec 5).
- * Only tried once the token has failed to parse as a date on its own, so '12th' and
- * '11/12' keep their ordinary meaning.
+ * A count glued to the front of a single atom: that many days, ending on that day, so
+ * '2dec5' is Dec 4 to Dec 5. Only tried once the token has failed to parse as a date on
+ * its own, so '12th' and '11/12' keep their ordinary meaning.
  */
-function matchModifier(t: Tok[], i: number, today: ISODate): { span?: DateSpan; err?: string } | null {
+function matchCount(t: Tok[], i: number, today: ISODate): { span?: DateSpan; err?: string } | null {
   const x = t[i];
   if (!x || x.lit || x.caps) return null;
-  const m = x.norm.match(/^(j|\d{1,3})(.+)$/);
+  const m = x.norm.match(/^(\d{1,3})(.+)$/);
   if (!m) return null;
   const a = matchAtom([{ raw: m[2], norm: m[2], lit: false, caps: false }], 0, today);
   if (!a || a.len !== 1) return null;
   if ('err' in a) return { err: a.err };
-  const n = m[1] === 'j' ? 1 : Number(m[1]);
+  const n = Number(m[1]);
   if (n < 1) return { err: 'A task lasts at least one day' };
   const one = resolveSingle(a.atom, today, true);
   if (!one.span) return { err: one.err };
@@ -416,8 +415,8 @@ function matchDateAt(t: Tok[], i: number, today: ISODate): Seg | null {
 
   const a = matchAtom(t, p, today);
   if (!a) {
-    const mod = matchModifier(t, p, today);
-    return mod ? { from: prefix ? i : p, to: p + 1, ...mod } : null;
+    const count = matchCount(t, p, today);
+    return count ? { from: prefix ? i : p, to: p + 1, ...count } : null;
   }
   if ('err' in a) return { from: prefix ? i : p, to: p + a.len, err: a.err };
 

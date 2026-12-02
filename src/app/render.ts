@@ -20,6 +20,7 @@ import {
   groupColor,
   GROUP_ORDER,
   groupOf,
+  INBOX,
   isLongTerm,
   isOpen,
   LONG_TERM,
@@ -27,7 +28,7 @@ import {
   type RGB,
 } from '../lib/tasks';
 import type { Task } from '../lib/types';
-import { store } from './store';
+import { isSessionTask, store } from './store';
 import { syncStatus } from './sync';
 import { activeFilter, PICKER_MODES, targetTasks, ui } from './ui';
 
@@ -210,6 +211,42 @@ function renderArchive(el: HTMLElement, today: ISODate): void {
         </li>`,
       )
       .join('')}</ul>`;
+}
+
+/* ---------- the session board ---------- */
+
+/**
+ * The board's rows: the tasks pulled in from the list, then the board-only ones. A pulled-in
+ * task that has since been resolved or deleted simply stops showing; its id stays, so
+ * reopening it brings it back.
+ */
+export function sessionTasks(): Task[] {
+  const pulled = store.session.ids.map((id) => store.tasks[id]).filter((t): t is Task => !!t && isOpen(t));
+  return [...pulled, ...store.session.local];
+}
+
+export function renderBoard(el: HTMLElement, today: ISODate): void {
+  const rows = sessionTasks();
+  const nums = taskNumbers(today);
+  const hl = highlightedIds();
+  const body = rows.length
+    ? `<ul class="board">${rows
+        .map((t) => {
+          const own = isSessionTask(t.id);
+          const due = dueLabel(t, today);
+          return `<li class="task b-row k-${own ? 'lt' : due.kind}${hl.has(t.id) ? ' hl' : ''}" data-ses="${esc(t.id)}" title="Remove from this session" style="${colorVars(own ? INBOX : groupOf(t))}">
+            <span class="t-title"><span class="dot"></span>${numTag(nums.get(t.id))}${esc(t.title)}${own ? '<span class="tag">session</span>' : ''}</span>
+            <span class="t-due">${own || isLongTerm(t) ? '' : esc(due.text)}</span>
+          </li>`;
+        })
+        .join('')}</ul>`
+    : `<p class="empty">Nothing in this session yet. <kbd>se</kbd> name pulls a task in, <kbd>sen</kbd> name adds one that only lives here.</p>`;
+  el.innerHTML = `
+    <div class="cal-head">
+      <h2>Session<span class="count">${rows.length || ''}</span></h2>
+      <p class="board-note">Never synced, never on your calendar</p>
+    </div>
+    ${body}`;
 }
 
 /* ---------- calendar ---------- */
@@ -395,7 +432,6 @@ export const HELP_HTML = `
     <dt><kbd>mon to fri</kbd> <kbd>mon-fri</kbd></dt><dd>A range. If this week’s already ended, it means next week.</dd>
     <dt><kbd>tod</kbd> <kbd>tom</kbd> <kbd>next mon</kbd></dt><dd>Single days. <kbd>tod</kbd> and <kbd>today</kbd> are the same.</dd>
     <dt><kbd>nov 12</kbd> <kbd>nov12</kbd> <kbd>11/12</kbd> <kbd>12th</kbd></dt><dd>Dates, month first. The space is optional.</dd>
-    <dt><kbd>jtod</kbd> <kbd>jtmrw</kbd> <kbd>jdec3</kbd></dt><dd>Just that one day, start and end</dd>
     <dt><kbd>2dec5</kbd> <kbd>3fri</kbd></dt><dd>That many days, ending there. <kbd>2dec5</kbd> is Dec 4 to Dec 5.</dd>
     <dt><kbd>in 3d</kbd> <kbd>in 2 weeks</kbd></dt><dd>Relative</dd>
     <dt><kbd>this week</kbd> <kbd>next week</kbd> <kbd>weekend</kbd></dt><dd>Whole periods</dd>
@@ -420,6 +456,16 @@ export const HELP_HTML = `
     <dt>Drag a task onto a group</dt><dd>Moves it there. Dragging onto <kbd>lt</kbd> drops its dates; dragging out makes it due today.</dd>
     <dt>Click a task</dt><dd>Opens resolve mode with that task picked</dd>
   </dl>
+  <h2>Session planning</h2>
+  <dl>
+    <dt><kbd>se</kbd></dt><dd>Turn it on or off. While it is on, a session board takes the calendar’s place.</dd>
+    <dt><kbd>se</kbd> name</dt><dd>Pull a task in, or out again if it is already there. <kbd>se =3, =7</kbd> takes two.</dd>
+    <dt><kbd>sen</kbd> name</dt><dd>A task just for this session. It never joins your task list.</dd>
+    <dt><kbd>sec</kbd></dt><dd>Clear the board, leaving session planning on</dd>
+    <dt>Click a board row</dt><dd>Takes it off the board</dd>
+  </dl>
+  <p class="help-note">Nothing about a session is ever sent anywhere: the board stays on this device, and its own tasks never reach your task list or your calendar. The other session commands only work while the board is on screen.</p>
+
   <h2>Naming tasks inside a mode</h2>
   <dl>
     <dt><kbd>=1</kbd> <kbd>=2</kbd> ...</dt><dd>Every row shows a number while a mode is open. Type it instead of the name, and no match list appears.</dd>

@@ -1,11 +1,24 @@
 import type { Task } from '../lib/types';
 
-export type Mode = 'add' | 'res' | 'del' | 'mv' | 'ren' | 'ras' | 'bump' | 'reopen' | 'filter';
+export type Mode =
+  | 'add'
+  | 'res'
+  | 'del'
+  | 'mv'
+  | 'ren'
+  | 'ras'
+  | 'bump'
+  | 'reopen'
+  | 'filter'
+  /** pull a task in or out of the session board */
+  | 'se'
+  /** add a task that only lives on the session board */
+  | 'sen';
 
-export const PICKER_MODES: ReadonlySet<Mode> = new Set(['res', 'del', 'mv', 'ren', 'ras', 'bump', 'reopen']);
+export const PICKER_MODES: ReadonlySet<Mode> = new Set(['res', 'del', 'mv', 'ren', 'ras', 'bump', 'reopen', 'se']);
 
 /** Modes that act on every task named, so 'res =3, =7' clears both at once. */
-export const MULTI_MODES: ReadonlySet<Mode> = new Set(['res', 'del', 'ras', 'bump', 'reopen']);
+export const MULTI_MODES: ReadonlySet<Mode> = new Set(['res', 'del', 'ras', 'bump', 'reopen', 'se']);
 
 export const MODE_LABEL: Record<Mode, string> = {
   add: '',
@@ -17,6 +30,8 @@ export const MODE_LABEL: Record<Mode, string> = {
   bump: 'bump',
   reopen: 'reopen',
   filter: 'filter',
+  se: 'session',
+  sen: 'session task',
 };
 
 export interface Suggestion {

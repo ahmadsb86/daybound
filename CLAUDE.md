@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```sh
 npm run dev          # Vite dev server on :5173 — local-only, no /api (sync is unavailable)
-npm test             # vitest run (test/parse.test.ts, test/server.test.ts)
+npm test             # vitest run (test/parse.test.ts, test/session.test.ts, test/server.test.ts)
 npm run typecheck    # BOTH tsconfigs — the only way to typecheck api/ and server/
 npm run build        # tsc -p tsconfig.json && vite build  (does NOT check api/ or server/)
 npm run build:demo   # sync-free single-file build in dist-demo/
@@ -52,6 +52,7 @@ The repo compiles under two separate tsconfigs, and the difference matters on ev
 - **The Google Calendar mirror is one-way and hash-gated.** `K.map` stores `{e: eventId, h: hash}` of what was last pushed; a pass only calls Google for tasks whose hash changed. `K.pending` holds ids awaiting a push; a Redis `SET NX` lock (`K.lock`) prevents concurrent passes, and anything skipped stays pending. A full pass runs once per day, triggered by whichever comes first: `/api/cron` (09:00 UTC, see `vercel.json`) or the first `/api/sync` of the day. Deleting the calendar in Google raises `CalendarGone`, which clears `K.cal`/`K.map` and re-pushes everything once.
 - **Single-user by design.** Only `ALLOWED_EMAIL` can obtain a session; all Redis keys are global (no per-user namespacing). Pairing codes (`/api/pair`) are 8 chars from an ambiguity-free alphabet, 10-minute TTL, redeemed with `GETDEL`.
 - **Dates are computed in the user's timezone**, which the client sends on every sync and the server stores at `K.tz`; the server uses `todayInTz` for the mirror.
+- **The session board never leaves the device.** `store.session` (`{ on, ids, local }`) is saved into the same localStorage blob but is deliberately absent from the `/api/sync` payload, which is built only from `store.dirty` → `store.tasks`. Board-only tasks (`sen`) live in `store.session.local` and never enter `store.tasks`, which is the whole reason they cannot reach the server or the Google Calendar mirror; their ids carry the `ses-` prefix (`isSessionTask`). `store.changeSession()` saves and re-renders but skips `onLocalChange`, so a session edit never schedules a sync. Anything that puts a session task into `store.tasks`, or `session` into the sync body, is a bug.
 
 ### Desktop app
 
@@ -59,7 +60,7 @@ The repo compiles under two separate tsconfigs, and the difference matters on ev
 
 ## Testing
 
-`test/server.test.ts` exercises the real `api/` handlers end to end by monkey-patching `globalThis.fetch` with an in-memory Redis command interpreter and a fake Google Calendar, with env vars set at the top of the file. Adding a Redis command to `server/` means adding a case to that fake. `test/parse.test.ts` pins the date grammar against a fixed Wednesday — add cases there for any parser change.
+`test/server.test.ts` exercises the real `api/` handlers end to end by monkey-patching `globalThis.fetch` with an in-memory Redis command interpreter and a fake Google Calendar, with env vars set at the top of the file. Adding a Redis command to `server/` means adding a case to that fake. `test/parse.test.ts` pins the date grammar against a fixed Wednesday — add cases there for any parser change. `test/session.test.ts` stubs `localStorage` and imports `store`/`render` dynamically (the stub has to exist before the module loads); it is where the "never synced" guarantee is pinned.
 
 ## Notes
 

@@ -4,6 +4,28 @@ const KEY = 'daybound:v1';
 
 type Snapshot = Task | { id: string; missing: true };
 
+/**
+ * Board-only session tasks carry this id prefix. They live in `store.session.local` and
+ * nowhere else: never in `store.tasks`, so they are never sent to the server and never
+ * reach the Google Calendar mirror.
+ */
+export const SESSION_PREFIX = 'ses-';
+
+export function isSessionTask(id: string): boolean {
+  return id.startsWith(SESSION_PREFIX);
+}
+
+/** The work-session board. Saved on this device, never synced. */
+export interface Session {
+  on: boolean;
+  /** main-list task ids pulled onto the board, in the order they were pulled */
+  ids: string[];
+  /** tasks that exist only on the board */
+  local: Task[];
+}
+
+const EMPTY_SESSION: Session = { on: false, ids: [], local: [] };
+
 class Store {
   tasks: Record<string, Task> = {};
   /** ids changed locally and not yet confirmed by the server */
@@ -13,6 +35,7 @@ class Store {
   /** null = never checked */
   signedIn: boolean | null = null;
   history: string[] = [];
+  session: Session = { ...EMPTY_SESSION };
 
   onLocalChange: () => void = () => {};
   private listeners = new Set<() => void>();
@@ -33,6 +56,15 @@ class Store {
       this.cursor = typeof data.cursor === 'number' ? data.cursor : 0;
       this.signedIn = typeof data.signedIn === 'boolean' ? data.signedIn : null;
       this.history = Array.isArray(data.history) ? data.history.filter((h: unknown) => typeof h === 'string').slice(-50) : [];
+      const ses = (data.session ?? {}) as Record<string, unknown>;
+      this.session = {
+        on: ses.on === true,
+        ids: Array.isArray(ses.ids) ? ses.ids.filter((id: unknown) => typeof id === 'string').slice(0, 200) : [],
+        local: (Array.isArray(ses.local) ? ses.local : [])
+          .map(sanitizeTask)
+          .filter((t: Task | null): t is Task => !!t && isSessionTask(t.id))
+          .slice(0, 200),
+      };
     } catch {
       // corrupt or unavailable storage: start empty
     }
@@ -48,6 +80,7 @@ class Store {
           cursor: this.cursor,
           signedIn: this.signedIn,
           history: this.history.slice(-50),
+          session: this.session,
         }),
       );
     } catch {
@@ -100,6 +133,16 @@ class Store {
     this.onLocalChange();
   }
 
+  /**
+   * Change the session board. It is saved and redrawn like everything else, but deliberately
+   * skips `onLocalChange`, so nothing about a session ever reaches the server.
+   */
+  changeSession(fn: (s: Session) => void): void {
+    fn(this.session);
+    this.save();
+    this.emit();
+  }
+
   update(t: Task, patch: Partial<Task>): Task {
     return { ...t, ...patch, updatedAt: this.nextVersion(t) };
   }
@@ -138,6 +181,22 @@ class Store {
 }
 
 export const store = new Store();
+
+/** A task that only exists on the session board. */
+export function sessionTask(title: string, day: string): Task {
+  const now = Date.now();
+  return {
+    id: SESSION_PREFIX + newId(),
+    title,
+    tags: [],
+    start: day,
+    end: day,
+    createdAt: now,
+    updatedAt: now,
+    resolvedAt: null,
+    deleted: false,
+  };
+}
 
 export function newId(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();

@@ -24,11 +24,13 @@ import {
   highlightText,
   renderCalendar,
   renderFooter,
+  renderBoard,
   renderList,
+  sessionTasks,
   taskByNumber,
   visibleOpenTasks,
 } from './app/render';
-import { newId, store } from './app/store';
+import { isSessionTask, newId, sessionTask, store } from './app/store';
 import {
   createPairCode,
   initSync,
@@ -73,7 +75,12 @@ const PREFIX: Record<string, Mode> = {
   ras: 'ras',
   bump: 'bump',
   reopen: 'reopen',
+  se: 'se',
+  sen: 'sen',
 };
+
+/** Modes that only exist while the session board is on screen. */
+const SESSION_MODES: ReadonlySet<Mode> = new Set(['se', 'sen']);
 
 const PLACEHOLDER: Record<Mode, string> = {
   add: 'Add a task: essay #school mon to fri',
@@ -85,6 +92,8 @@ const PLACEHOLDER: Record<Mode, string> = {
   bump: 'Which task should move to today?',
   reopen: 'Which task should come back?',
   filter: 'Filter by name or #group',
+  se: 'Which task are you working on now?',
+  sen: 'A task just for this session',
 };
 
 const COMMANDS: Record<string, string> = {
@@ -96,6 +105,8 @@ const COMMANDS: Record<string, string> = {
   sync: 'Sync now',
   pair: 'Get a code to sign in on another device, like the desktop app',
   help: 'Show the keyboard reference',
+  se: 'Turn session planning on or off',
+  sec: 'Clear the session board',
 };
 
 /* ---------- state helpers ---------- */
@@ -156,6 +167,14 @@ function tagFrequency(): string[] {
 /** A bare tag word, the shape #tags and labels share. */
 const LABEL_RE = /^[\p{L}\p{N}_-]+$/u;
 
+/**
+ * Session commands work only while the board is actually on screen: the quick window draws
+ * neither pane, and the help card covers both.
+ */
+function sessionOpen(): boolean {
+  return store.session.on && !ui.help && !ui.quick;
+}
+
 /* ---------- picker ---------- */
 
 /** '=3': a row named by the number the list shows next to it inside a mode. */
@@ -208,9 +227,10 @@ function showPicker(): boolean {
 /** The tasks a mode can act on: open ones, or resolved ones for reopen. */
 function pickerPool(tags: string[]): Task[] {
   const wantResolved = ui.mode === 'reopen';
-  return store
-    .all()
-    .filter((t) => !t.deleted && (wantResolved ? !!t.resolvedAt : !t.resolvedAt))
+  const open = store.all().filter((t) => !t.deleted && (wantResolved ? !!t.resolvedAt : !t.resolvedAt));
+  // 'se' toggles board membership, so its board-only tasks have to be reachable by name too
+  const pool = ui.mode === 'se' ? [...open, ...store.session.local] : open;
+  return pool
     // bumping means changing dates, which a long-term task does not have
     .filter((t) => ui.mode !== 'bump' || !isLongTerm(t))
     .filter((t) => tags.every((tg) => t.tags.some((x) => x.startsWith(tg))));
@@ -394,7 +414,8 @@ function previewHtml(): string {
 function modeHint(): string {
   if (!PICKER_MODES.has(ui.mode) || showPicker()) return '';
   const several = MULTI_MODES.has(ui.mode) ? ' Commas take several.' : '';
-  return `<p class="cmd-hint">Type part of a name, or a row number like <kbd>=3</kbd>.${several}</p>`;
+  const what = ui.mode === 'se' ? 'Pull a task in or out by name, or by row number like <kbd>=3</kbd>.' : 'Type part of a name, or a row number like <kbd>=3</kbd>.';
+  return `<p class="cmd-hint">${what}${several}</p>`;
 }
 
 function renderAssist(): void {
@@ -439,6 +460,11 @@ function renderAssist(): void {
           : '';
       html = `<p class="cmd-hint">Label ${who} <span class="pv-tag" style="${colorVars(r.label)}">${esc(r.label)}</span>${when}</p>`;
     }
+  } else if (ui.mode === 'sen') {
+    const title = ui.value.trim();
+    html = title
+      ? `<p class="cmd-hint"><kbd>Enter</kbd> adds <span class="pv-title">${esc(title)}</span> to this session only. No dates, no calendar.</p>`
+      : `<p class="cmd-hint">A task just for this work session. It never joins your task list.</p>`;
   } else if (ui.mode === 'bump') {
     const targets = targetTasks();
     html = targets.length
@@ -465,6 +491,7 @@ function renderPicker(): void {
     ras: 'relabels',
     bump: 'bumps',
     reopen: 'reopens',
+    se: 'pulls in or out',
   };
   if (!ui.suggestions.length) {
     const q = pickerQuery();
@@ -509,6 +536,17 @@ function renderInputArea(): void {
   renderPicker();
 }
 
+/** The right-hand pane: the session board when planning is on, the calendar otherwise. */
+function renderSide(): void {
+  if (store.session.on) {
+    calEl.setAttribute('aria-label', 'This session');
+    renderBoard(calEl, today);
+  } else {
+    calEl.setAttribute('aria-label', 'Calendar');
+    renderCalendar(calEl, today);
+  }
+}
+
 function renderAll(): void {
   today = todayLocal();
   renderInputArea();
@@ -522,7 +560,7 @@ function renderAll(): void {
     listEl.hidden = false;
     calEl.hidden = false;
     renderList(listEl, today);
-    renderCalendar(calEl, today);
+    renderSide();
   }
   renderFooter(footEl, today);
 }
@@ -581,6 +619,49 @@ async function runCommand(raw: string): Promise<boolean> {
     await syncNow();
     flash(syncStatus.state === 'synced' ? 'Synced' : syncStatus.message || 'Couldn’t sync', syncStatus.state === 'synced' ? 'ok' : 'err');
     return true;
+  }
+  if (cmd === 'se') {
+    clearInput();
+    if (ui.quick) {
+      flash('Session planning lives in the main window.', 'info');
+      return true;
+    }
+    // turning it on with the help card open would hide the very board it draws
+    if (!store.session.on) ui.help = false;
+    store.changeSession((x) => {
+      x.on = !x.on;
+    });
+    flash(
+      store.session.on
+        ? 'Session planning on. The board took the calendar’s place: se name pulls a task in, sen name adds one, sec clears it.'
+        : 'Session planning off. The calendar is back, and the board kept what was on it.',
+      'info',
+      7000,
+    );
+    return true;
+  }
+  if (cmd === 'sec' || /^(se|sen)\s+\S/i.test(raw)) {
+    // 'se name' and 'sen name' only reach here when the board is not on screen to catch them
+    if (!sessionOpen()) {
+      clearInput();
+      flash(
+        store.session.on
+          ? 'The session board isn’t on screen, so session commands are off.'
+          : 'Session planning is off. Type se to turn it on.',
+        'info',
+      );
+      return true;
+    }
+    if (cmd === 'sec') {
+      clearInput();
+      const n = sessionTasks().length;
+      store.changeSession((x) => {
+        x.ids = [];
+        x.local = [];
+      });
+      flash(n ? `Cleared the session board.` : 'The session board was already empty.', n ? 'ok' : 'info');
+      return true;
+    }
   }
   const pm = raw.match(/^pair(?:\s+(\S+))?$/i);
   if (pm) {
@@ -705,6 +786,34 @@ function submitPicker(): void {
       );
       break;
     }
+    case 'se': {
+      // a toggle: whatever is already on the board comes off, the rest goes on. The mode
+      // stays open so a session can be filled a task at a time, watching the board grow.
+      const pulled: Task[] = [];
+      const dropped: Task[] = [];
+      clearInput();
+      store.changeSession((x) => {
+        for (const task of targets) {
+          if (isSessionTask(task.id)) {
+            // a board-only task lives nowhere else, so taking it off the board removes it
+            x.local = x.local.filter((l) => l.id !== task.id);
+            dropped.push(task);
+          } else if (x.ids.includes(task.id)) {
+            x.ids = x.ids.filter((id) => id !== task.id);
+            dropped.push(task);
+          } else {
+            x.ids.push(task.id);
+            pulled.push(task);
+          }
+        }
+      });
+      const parts = [
+        pulled.length ? `Pulled ${names(pulled)} into this session` : '',
+        dropped.length ? `Took ${names(dropped)} out` : '',
+      ].filter(Boolean);
+      flash(`${parts.join(', ')}.`);
+      break;
+    }
     case 'reopen': {
       clearInput();
       const reopened = targets.map((x) => store.update(x, { resolvedAt: null }));
@@ -754,9 +863,26 @@ function submitPicker(): void {
   afterAction();
 }
 
+/** 'sen name': a task that only ever lives on the board, so it has no dates and no tags. */
+function submitSessionTask(): void {
+  const title = ui.value.trim();
+  if (!title || !sessionOpen()) {
+    shake();
+    return;
+  }
+  const task = sessionTask(title, today);
+  clearInput();
+  store.changeSession((x) => {
+    x.local.push(task);
+  });
+  flash(`Added “${task.title}” to this session only. It stays off your task list and your calendar.`, 'ok', 6000);
+}
+
 function submit(): void {
   if (ui.mode === 'add') {
     void submitAdd();
+  } else if (ui.mode === 'sen') {
+    submitSessionTask();
   } else if (ui.mode === 'filter') {
     ui.filter = ui.value.trim();
     setMode('add');
@@ -789,8 +915,21 @@ function escape(): void {
 }
 
 function moveCalendar(weeks: number): void {
+  if (store.session.on) return;
   ui.calOffset = weeks === 0 ? 0 : ui.calOffset + weeks;
   renderAll();
+}
+
+/** Click a board row: it comes off the board. A board-only task has nowhere else to go. */
+function dropFromSession(id: string): void {
+  const own = isSessionTask(id);
+  const title = own ? store.session.local.find((l) => l.id === id)?.title : store.tasks[id]?.title;
+  if (!title) return;
+  store.changeSession((x) => {
+    if (own) x.local = x.local.filter((l) => l.id !== id);
+    else x.ids = x.ids.filter((i) => i !== id);
+  });
+  flash(own ? `Removed “${title}”.` : `Took “${title}” out of this session. It is still in your list.`);
 }
 
 /** Tap or click on a task: jump into resolve mode with it picked (reopen for resolved ones). */
@@ -920,8 +1059,9 @@ input.addEventListener('input', () => {
   if (ui.mode === 'add') {
     const m = v.match(/^(\S+)\s/);
     const word = m?.[1].toLowerCase();
-    if (m && word && PREFIX[word]) {
-      setMode(PREFIX[word], m[1]);
+    const mode = word ? PREFIX[word] : undefined;
+    if (m && mode && (!SESSION_MODES.has(mode) || sessionOpen())) {
+      setMode(mode, m[1]);
       v = v.slice(m[0].length);
       input.value = v;
     } else if (v.startsWith('/')) {
@@ -940,7 +1080,7 @@ input.addEventListener('input', () => {
     renderInputArea();
     if (PICKER_MODES.has(ui.mode) && !ui.quick) {
       renderList(listEl, today);
-      renderCalendar(calEl, today);
+      renderSide();
     }
   }
 });
@@ -1038,7 +1178,10 @@ document.addEventListener('click', (e) => {
   const target = e.target as HTMLElement;
   const cal = target.closest<HTMLElement>('[data-cal]');
   const check = target.closest<HTMLElement>('[data-resolve]');
-  if (check?.dataset.resolve) {
+  const board = target.closest<HTMLElement>('[data-ses]');
+  if (board?.dataset.ses) {
+    dropFromSession(board.dataset.ses);
+  } else if (check?.dataset.resolve) {
     // the circle resolves directly; it must not also open resolve mode for the row
     e.stopPropagation();
     resolveTask(check.dataset.resolve, check.closest<HTMLElement>('.task'));
