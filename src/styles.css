@@ -497,9 +497,8 @@ kbd {
   font-size: 0.86em;
 }
 
-/* row numbers: only drawn inside a mode, where a task can be named as t3 */
-.t-num,
-.p-num {
+/* row numbers: only drawn inside a mode, where a task can be named as =3 */
+.t-num {
   display: inline-block;
   min-width: 1.6rem;
   margin-right: 0.35rem;
@@ -508,8 +507,7 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 
-.task.hl .t-num,
-.picker li.sel .p-num {
+.task.hl .t-num {
   color: var(--muted);
 }
 

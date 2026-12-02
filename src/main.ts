@@ -22,12 +22,10 @@ import {
   esc,
   HELP_HTML,
   highlightText,
-  numTag,
   renderCalendar,
   renderFooter,
   renderList,
   taskByNumber,
-  taskNumbers,
   visibleOpenTasks,
 } from './app/render';
 import { newId, store } from './app/store';
@@ -160,8 +158,13 @@ const LABEL_RE = /^[\p{L}\p{N}_-]+$/u;
 
 /* ---------- picker ---------- */
 
-/** 't3': a row named by the number the list shows next to it inside a mode. */
-const TASK_REF_RE = /^t(\d{1,3})$/;
+/** '=3': a row named by the number the list shows next to it inside a mode. */
+const TASK_REF_RE = /^=(\d{1,3})$/;
+
+/** The comma-separated pieces of a query, each one naming a task. */
+function queryParts(text: string): string[] {
+  return text.split(',').map((x) => x.trim()).filter(Boolean);
+}
 
 function pickerQuery(): { text: string; tags: string[] } {
   let q = ui.value;
@@ -188,6 +191,20 @@ function isArmed(): boolean {
   return !!q.text || q.tags.length > 0 || ui.navigated;
 }
 
+/**
+ * The match list is for typing a name, so it only opens once a name is being typed. It stays
+ * shut while rows are named by number, since the rows it covers are the ones the numbers
+ * point at. Arrowing down opens it anyway, for picking without typing.
+ */
+function showPicker(): boolean {
+  if (!PICKER_MODES.has(ui.mode)) return false;
+  if (ui.navigated) return true;
+  const { text, tags } = pickerQuery();
+  if (tags.length) return true;
+  const parts = queryParts(text);
+  return parts.length > 0 && !parts.every((x) => TASK_REF_RE.test(x));
+}
+
 /** The tasks a mode can act on: open ones, or resolved ones for reopen. */
 function pickerPool(tags: string[]): Task[] {
   const wantResolved = ui.mode === 'reopen';
@@ -199,7 +216,7 @@ function pickerPool(tags: string[]): Task[] {
     .filter((t) => tags.every((tg) => t.tags.some((x) => x.startsWith(tg))));
 }
 
-/** One comma-separated piece of a query: a 't3' reference, or the best match by name. */
+/** One comma-separated piece of a query: an '=3' reference, or the best match by name. */
 function matchOne(part: string, pool: Task[]): Task | null {
   const ref = part.match(TASK_REF_RE);
   if (ref) {
@@ -228,8 +245,8 @@ function computeSuggestions(): void {
   const wantResolved = ui.mode === 'reopen';
   const pool = pickerPool(tags);
 
-  // 't3' or 'essay, milk' name their tasks outright, so the list is the targets, not a ranking
-  const parts = text.split(',').map((x) => x.trim()).filter(Boolean);
+  // '=3' or 'essay, milk' name their tasks outright, so the list is the targets, not a ranking
+  const parts = queryParts(text);
   ui.multi = parts.length > 1 || (parts.length === 1 && TASK_REF_RE.test(parts[0]));
   if (ui.multi) {
     const seen = new Set<string>();
@@ -373,6 +390,13 @@ function previewHtml(): string {
   return `<div class="preview">${title}${tags}${when}</div>${note}`;
 }
 
+/** What to do in a mode, shown while the match list is shut and nothing else needs saying. */
+function modeHint(): string {
+  if (!PICKER_MODES.has(ui.mode) || showPicker()) return '';
+  const several = MULTI_MODES.has(ui.mode) ? ' Commas take several.' : '';
+  return `<p class="cmd-hint">Type part of a name, or a row number like <kbd>=3</kbd>.${several}</p>`;
+}
+
 function renderAssist(): void {
   let html = '';
   if (ui.mode === 'add') {
@@ -419,15 +443,15 @@ function renderAssist(): void {
     const targets = targetTasks();
     html = targets.length
       ? `<p class="cmd-hint">Move ${targets.length === 1 ? `“${esc(targets[0].title)}”` : `${targets.length} tasks`} to <span class="pv-when">today</span>, starting and ending today.</p>`
-      : `<p class="cmd-hint">Pick an overdue task to pull onto today.</p>`;
+      : `<p class="cmd-hint">Pick an overdue task to pull onto today, by name or by row number like <kbd>=3</kbd>.</p>`;
   } else {
-    html = flashHtml();
+    html = flashHtml() || modeHint();
   }
   assist.innerHTML = html;
 }
 
 function renderPicker(): void {
-  if (!PICKER_MODES.has(ui.mode)) {
+  if (!showPicker()) {
     picker.hidden = true;
     picker.innerHTML = '';
     return;
@@ -442,7 +466,6 @@ function renderPicker(): void {
     bump: 'bumps',
     reopen: 'reopens',
   };
-  const nums = taskNumbers(today);
   if (!ui.suggestions.length) {
     const q = pickerQuery();
     const what = ui.mode === 'reopen' ? 'resolved' : ui.mode === 'bump' ? 'dated' : 'open';
@@ -457,7 +480,7 @@ function renderPicker(): void {
       const sel = ui.armed && (multi || i === ui.selected);
       return `<li class="${sel ? 'sel' : ''}" data-i="${i}" style="${colorVars(groupOf(s.task))}">
         <span class="dot"></span>
-        <span class="p-title">${numTag(nums.get(s.task.id), 'p-num')}${highlightText(s.task.title, s.ranges)}</span>
+        <span class="p-title">${highlightText(s.task.title, s.ranges)}</span>
         <span class="p-group">${esc(groupOf(s.task))}</span>
         <span class="p-due k-${due.kind}">${esc(due.text)}</span>
       </li>`;
@@ -471,9 +494,7 @@ function renderPicker(): void {
   } else if (ui.armed) {
     hint = `<kbd>Enter</kbd> ${verb[ui.mode]} the highlighted task. <kbd>↑</kbd><kbd>↓</kbd> picks another.`;
   } else {
-    hint = MULTI_MODES.has(ui.mode)
-      ? `Type part of a name, or a row number like <kbd>t3</kbd>. Commas take several.`
-      : `Start typing any part of the name. <kbd>↓</kbd> picks from the list.`;
+    hint = `Start typing any part of the name. <kbd>↓</kbd> picks from the list.`;
   }
   picker.innerHTML = `<ul>${rows}</ul><p class="p-hint">${hint} <kbd>Esc</kbd> leaves.</p>`;
 }

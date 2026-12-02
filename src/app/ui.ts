@@ -4,7 +4,7 @@ export type Mode = 'add' | 'res' | 'del' | 'mv' | 'ren' | 'ras' | 'bump' | 'reop
 
 export const PICKER_MODES: ReadonlySet<Mode> = new Set(['res', 'del', 'mv', 'ren', 'ras', 'bump', 'reopen']);
 
-/** Modes that act on every task named, so 'res t3, t7' clears both at once. */
+/** Modes that act on every task named, so 'res =3, =7' clears both at once. */
 export const MULTI_MODES: ReadonlySet<Mode> = new Set(['res', 'del', 'ras', 'bump', 'reopen']);
 
 export const MODE_LABEL: Record<Mode, string> = {

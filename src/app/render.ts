@@ -79,7 +79,7 @@ function highlightedIds(): Set<string> {
 }
 
 /**
- * Inside a mode, every row on screen is labelled t1, t2, ... so it can be named by number
+ * Inside a mode, every row on screen is labelled =1, =2, ... so it can be named by number
  * instead of by title. The numbers follow the order the rows are drawn in.
  */
 export function showsTaskNumbers(): boolean {
@@ -95,13 +95,13 @@ function archiveTasks(f: string): Task[] {
     .slice(0, 300);
 }
 
-/** The tasks on screen, in the order they are drawn: index 0 is t1. */
+/** The tasks on screen, in the order they are drawn: index 0 is =1. */
 export function orderedTasks(today: ISODate): Task[] {
   if (ui.view === 'archive') return archiveTasks(activeFilter());
   return orderedGroups(today).flatMap(([, list]) => list);
 }
 
-/** The task a 't<n>' reference names, or null. */
+/** The task an '=<n>' reference names, or null. */
 export function taskByNumber(n: number, today: ISODate): Task | null {
   return orderedTasks(today)[n - 1] ?? null;
 }
@@ -121,8 +121,8 @@ function calendarTasks(): Task[] {
 
 /* ---------- list ---------- */
 
-export function numTag(n: number | null | undefined, cls = 't-num'): string {
-  return n == null ? '' : `<span class="${cls}">t${n}</span>`;
+function numTag(n: number | null | undefined): string {
+  return n == null ? '' : `<span class="t-num">=${n}</span>`;
 }
 
 function taskRow(t: Task, today: ISODate, hl: Set<string>, num: number | null): string {
@@ -403,7 +403,7 @@ export const HELP_HTML = `
   </dl>
   <h2>Commands</h2>
   <dl>
-    <dt><kbd>res</kbd> name</dt><dd>Resolve, then leave the mode. <kbd>res t3, t7</kbd> clears both at once.</dd>
+    <dt><kbd>res</kbd> name</dt><dd>Resolve, then leave the mode. <kbd>res =3, =7</kbd> clears both at once.</dd>
     <dt><kbd>del</kbd> name</dt><dd>Delete without resolving</dd>
     <dt><kbd>bump</kbd> name</dt><dd>Pull an overdue task onto today, starting and ending today</dd>
     <dt><kbd>mv</kbd> name thu to sat</dt><dd>Reschedule</dd>
@@ -422,8 +422,8 @@ export const HELP_HTML = `
   </dl>
   <h2>Naming tasks inside a mode</h2>
   <dl>
-    <dt><kbd>t1</kbd> <kbd>t2</kbd> ...</dt><dd>Every row shows a number while a mode is open. Type it instead of the name.</dd>
-    <dt><kbd>res t3, t18, t4</kbd></dt><dd>Commas name several. Works for <kbd>res</kbd>, <kbd>del</kbd>, <kbd>bump</kbd>, <kbd>ras</kbd> and <kbd>reopen</kbd>.</dd>
+    <dt><kbd>=1</kbd> <kbd>=2</kbd> ...</dt><dd>Every row shows a number while a mode is open. Type it instead of the name, and no match list appears.</dd>
+    <dt><kbd>res =3, =18, =4</kbd></dt><dd>Commas name several. Works for <kbd>res</kbd>, <kbd>del</kbd>, <kbd>bump</kbd>, <kbd>ras</kbd> and <kbd>reopen</kbd>.</dd>
   </dl>
   <h2>Keys</h2>
   <dl>
