@@ -554,9 +554,22 @@ kbd {
   color: var(--muted);
 }
 
-/* long term: no dates, so the row is the circle and the name */
+/* long term: no dates, so the row is the circle and the name — and always pushed back */
 .task.k-lt {
   grid-template-columns: auto minmax(0, 1fr);
+}
+
+.task.k-lt:not(.b-row) {
+  opacity: 0.58;
+}
+
+.task.k-lt:not(.b-row) .t-title {
+  color: var(--faint);
+}
+
+.task.k-lt:not(.b-row):hover,
+.task.k-lt:not(.b-row).hl {
+  opacity: 1;
 }
 
 /* archive rows carry no resolve circle, so they keep the three-column layout */
@@ -720,7 +733,39 @@ kbd {
   line-height: 1.45rem;
   white-space: nowrap;
   overflow: hidden;
-  cursor: pointer;
+  cursor: grab;
+  touch-action: none; /* the bar is dragged with the pointer, so touch must not scroll instead */
+}
+
+/* the first and last day of a bar resize it; everything between moves the whole thing */
+.grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  z-index: 2;
+  cursor: ew-resize;
+}
+
+.grip.gl {
+  left: 0;
+}
+
+.grip.gr {
+  right: 0;
+}
+
+.bar.moving {
+  z-index: 4;
+  opacity: 1;
+  outline: 1px solid var(--c);
+  outline-offset: -1px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+
+body.cal-dragging,
+body.cal-dragging .bar {
+  cursor: grabbing;
 }
 
 .bar span {

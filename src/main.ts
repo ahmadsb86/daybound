@@ -1,6 +1,6 @@
 import './styles.css';
 
-import { fmtRange, fmtRangeLong, todayLocal, type ISODate } from './lib/dates';
+import { addDays, diffDays, fmtRange, fmtRangeLong, maxISO, minISO, todayLocal, type ISODate } from './lib/dates';
 import { fuzzy } from './lib/fuzzy';
 import { parseInput, type DateSpan } from './lib/parse';
 import {
@@ -442,7 +442,9 @@ function renderAssist(): void {
     const sel = ui.suggestions[ui.selected]?.task;
     html = r
       ? `<p class="cmd-hint">Rename ${sel && ui.armed ? `“${esc(sel.title)}”` : ''} to <span class="pv-title">${esc(r.title || sel?.title || '')}</span>${r.tags.map((t) => ` <span class="pv-tag" style="${colorVars(t)}">${esc(t)}</span>`).join('')}</p>`
-      : `<p class="cmd-hint">Pick the task, then type <kbd>&gt;</kbd> and the new name.</p>`;
+      : sel && ui.armed
+        ? `<p class="cmd-hint">Rename “${esc(sel.title)}” to what? Type the new name after the <kbd>&gt;</kbd>.</p>`
+        : `<p class="cmd-hint">Pick the task, then type <kbd>&gt;</kbd> and the new name.</p>`;
   } else if (ui.mode === 'ras') {
     const r = rasParts();
     const targets = targetTasks();
@@ -932,13 +934,18 @@ function dropFromSession(id: string): void {
   flash(own ? `Removed “${title}”.` : `Took “${title}” out of this session. It is still in your list.`);
 }
 
-/** Tap or click on a task: jump into resolve mode with it picked (reopen for resolved ones). */
-function pickTask(id: string): void {
+/**
+ * Tap or click on a task: jump into a mode with it picked. A name in the list asks for a new
+ * name, a calendar bar asks to resolve, and a resolved task always reopens.
+ */
+function pickTask(id: string, intent: 'res' | 'ren' = 'res'): void {
   const t = store.tasks[id];
   if (!t || t.deleted) return;
-  const mode: Mode = t.resolvedAt ? 'reopen' : 'res';
+  const mode: Mode = t.resolvedAt ? 'reopen' : intent;
   if (ui.mode !== mode) setMode(mode, mode);
-  setInput(t.title);
+  // 'ren' reads the name up to the '>', so the task is already picked and the caret sits
+  // where the new name goes
+  setInput(mode === 'ren' ? `${t.title} > ` : t.title);
   computeSuggestions();
   const i = ui.suggestions.findIndex((s) => s.task.id === id);
   ui.selected = Math.max(0, i);
@@ -1050,6 +1057,122 @@ listEl.addEventListener('drop', (e) => {
   e.preventDefault();
   endDrag();
   if (group && id) moveToGroup(id, group);
+});
+
+/* ---------- dragging a bar across the calendar ---------- */
+
+interface CalGrab {
+  id: string;
+  /** the day the pointer went down on, so the bar moves by whole days from there */
+  anchor: ISODate;
+  /** which handle was grabbed, or null for the body of the bar */
+  edge: 'l' | 'r' | null;
+  start: ISODate;
+  end: ISODate;
+  moved: boolean;
+}
+
+let calGrab: CalGrab | null = null;
+/** a drag ends with a click the pointer never meant, so the next one is dropped */
+let swallowClick = false;
+
+/**
+ * The day under the pointer. The nearest week gives the row; the column comes from the x
+ * offset without clamping, so dragging off either side of a week continues into the next one.
+ */
+function dayUnder(x: number, y: number): ISODate | null {
+  let best: HTMLElement | null = null;
+  let bestDist = Infinity;
+  for (const w of calEl.querySelectorAll<HTMLElement>('.week[data-ws]')) {
+    const r = w.getBoundingClientRect();
+    const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+    if (d < bestDist) {
+      bestDist = d;
+      best = w;
+    }
+  }
+  if (!best) return null;
+  const r = best.getBoundingClientRect();
+  return addDays(best.dataset.ws!, Math.floor(((x - r.left) / r.width) * 7));
+}
+
+/** Where the grabbed task sits after moving `delta` days: the body slides, an end stretches. */
+function calDragDates(g: CalGrab, delta: number): { start: ISODate; end: ISODate } {
+  if (g.edge === 'l') return { start: minISO(addDays(g.start, delta), g.end), end: g.end };
+  if (g.edge === 'r') return { start: g.start, end: maxISO(addDays(g.end, delta), g.start) };
+  return { start: addDays(g.start, delta), end: addDays(g.end, delta) };
+}
+
+function onCalMove(e: PointerEvent): void {
+  const g = calGrab;
+  if (!g) return;
+  const day = dayUnder(e.clientX, e.clientY);
+  if (!day) return;
+  const delta = diffDays(day, g.anchor);
+  // staying on the starting day is still a click, so nothing is redrawn until it moves
+  if (!g.moved && delta === 0) return;
+  g.moved = true;
+  const next = calDragDates(g, delta);
+  if (ui.calDrag && ui.calDrag.start === next.start && ui.calDrag.end === next.end) return;
+  ui.calDrag = { id: g.id, ...next };
+  renderSide();
+}
+
+function endCalDrag(commit: boolean): void {
+  const g = calGrab;
+  const preview = ui.calDrag;
+  calGrab = null;
+  ui.calDrag = null;
+  window.removeEventListener('pointermove', onCalMove);
+  window.removeEventListener('pointerup', onCalUp);
+  window.removeEventListener('pointercancel', onCalCancel);
+  document.body.classList.remove('cal-dragging');
+  if (!g) return;
+  if (g.moved) swallowClick = true;
+  const t = store.tasks[g.id];
+  if (!commit || !preview || !t || !isOpen(t) || (preview.start === t.start && preview.end === t.end)) {
+    renderAll();
+    return;
+  }
+  store.commit(`moved “${t.title}”`, [store.update(t, { start: preview.start, end: preview.end })]);
+  flash(
+    g.edge
+      ? `“${t.title}” now runs ${fmtRange(preview.start, preview.end, today)}. Type u to undo.`
+      : `Moved “${t.title}” to ${fmtRange(preview.start, preview.end, today)}. Type u to undo.`,
+  );
+}
+
+function onCalUp(): void {
+  endCalDrag(true);
+}
+
+function onCalCancel(): void {
+  endCalDrag(false);
+}
+
+calEl.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || store.session.on) return;
+  const bar = (e.target as HTMLElement).closest<HTMLElement>('.bar[data-id]');
+  const id = bar?.dataset.id;
+  const t = id ? store.tasks[id] : undefined;
+  // long-term tasks have no bars, but a drag must never be the thing that gives them dates
+  if (!t || !isOpen(t) || isLongTerm(t)) return;
+  const anchor = dayUnder(e.clientX, e.clientY);
+  if (!anchor) return;
+  const grip = (e.target as HTMLElement).closest<HTMLElement>('.grip');
+  calGrab = {
+    id: t.id,
+    anchor,
+    edge: grip ? (grip.classList.contains('gl') ? 'l' : 'r') : null,
+    start: t.start,
+    end: t.end,
+    moved: false,
+  };
+  e.preventDefault(); // no text selection, no native image drag
+  document.body.classList.add('cal-dragging');
+  window.addEventListener('pointermove', onCalMove);
+  window.addEventListener('pointerup', onCalUp);
+  window.addEventListener('pointercancel', onCalCancel);
 });
 
 /* ---------- events ---------- */
@@ -1174,8 +1297,18 @@ document.addEventListener(
   true,
 );
 
+// a fresh press means any click left over from an abandoned drag is stale
+document.addEventListener('pointerdown', () => {
+  swallowClick = false;
+}, true);
+
 document.addEventListener('click', (e) => {
   const target = e.target as HTMLElement;
+  if (swallowClick) {
+    swallowClick = false;
+    input.focus({ preventScroll: true });
+    return;
+  }
   const cal = target.closest<HTMLElement>('[data-cal]');
   const check = target.closest<HTMLElement>('[data-resolve]');
   const board = target.closest<HTMLElement>('[data-ses]');
@@ -1198,7 +1331,8 @@ document.addEventListener('click', (e) => {
       submitPicker();
     } else {
       const row = target.closest<HTMLElement>('[data-id]');
-      if (row?.dataset.id) pickTask(row.dataset.id);
+      // a row in the list is asking to be renamed; a calendar bar still opens resolve mode
+      if (row?.dataset.id) pickTask(row.dataset.id, listEl.contains(row) ? 'ren' : 'res');
     }
   }
   if (matchMedia('(pointer: fine)').matches && window.getSelection()?.isCollapsed !== false) {

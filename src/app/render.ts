@@ -115,9 +115,16 @@ export function taskNumbers(today: ISODate): Map<string, number> {
   return out;
 }
 
-/** The calendar only shows dated tasks; the long-term group has no days to draw. */
+/**
+ * The calendar only shows dated tasks; the long-term group has no days to draw. Mid-drag the
+ * grabbed task is drawn at its provisional dates, so the bar follows the pointer without
+ * anything being written to the store until the pointer comes up.
+ */
 function calendarTasks(): Task[] {
-  return visibleOpenTasks().filter((t) => !isLongTerm(t));
+  const drag = ui.calDrag;
+  return visibleOpenTasks()
+    .filter((t) => !isLongTerm(t))
+    .map((t) => (drag && drag.id === t.id ? { ...t, start: drag.start, end: drag.end } : t));
 }
 
 /* ---------- list ---------- */
@@ -350,14 +357,21 @@ export function renderCalendar(el: HTMLElement, today: ISODate): void {
           s.contR ? 'cr' : '',
           s.t.start > today ? 'future' : '',
           hl.has(s.t.id) ? 'hl' : '',
+          ui.calDrag?.id === s.t.id ? 'moving' : '',
         ]
           .filter(Boolean)
           .join(' ');
         const title = `${s.t.title}, ${fmtRange(s.t.start, s.t.end, today)}${s.over ? ` (${overdueDays(s.t, today)}d over)` : ''}`;
-        return `<div class="${cls}" data-id="${esc(s.t.id)}" title="${esc(title)}" style="grid-column:${s.from + 1}/${s.to + 2};grid-row:${s.lane + 2};${colorVars(groupOf(s.t))}">${s.label ? `<span>${esc(s.t.title)}</span>` : ''}</div>`;
+        // only the edges that are the task's real first and last day resize it; an overdue
+        // tail ends at today, not at a date the task owns, so it carries no handles
+        const grips = s.over
+          ? ''
+          : (addDays(ws, s.from) === s.t.start ? '<i class="grip gl"></i>' : '') +
+            (addDays(ws, s.to) === s.t.end ? '<i class="grip gr"></i>' : '');
+        return `<div class="${cls}" data-id="${esc(s.t.id)}" title="${esc(title)}" style="grid-column:${s.from + 1}/${s.to + 2};grid-row:${s.lane + 2};${colorVars(groupOf(s.t))}">${s.label ? `<span>${esc(s.t.title)}</span>` : ''}${grips}</div>`;
       })
       .join('');
-    weeks += `<div class="week" style="grid-template-rows:1.6rem repeat(${rows},1.45rem) .5rem">${days}${bars}</div>`;
+    weeks += `<div class="week" data-ws="${ws}" style="grid-template-rows:1.6rem repeat(${rows},1.45rem) .5rem">${days}${bars}</div>`;
   }
 
   el.innerHTML = `
@@ -453,8 +467,10 @@ export const HELP_HTML = `
   <h2>Mouse</h2>
   <dl>
     <dt>The circle on a task</dt><dd>Resolve it, without typing anything</dd>
+    <dt>Click a task’s name</dt><dd>Opens rename mode with that task picked, ready for the new name</dd>
     <dt>Drag a task onto a group</dt><dd>Moves it there. Dragging onto <kbd>lt</kbd> drops its dates; dragging out makes it due today.</dd>
-    <dt>Click a task</dt><dd>Opens resolve mode with that task picked</dd>
+    <dt>Drag a calendar bar</dt><dd>Moves those days, keeping the same length. Drag either end to stretch or shrink it.</dd>
+    <dt>Click a calendar bar</dt><dd>Opens resolve mode with that task picked</dd>
   </dl>
   <h2>Session planning</h2>
   <dl>

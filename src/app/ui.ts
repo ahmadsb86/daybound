@@ -65,6 +65,11 @@ export const ui = {
   demo: false,
   /** a task is being dragged, so the fixed groups show even when empty, as drop targets */
   dragging: false,
+  /**
+   * A calendar bar is being dragged: the dates the calendar draws it at until the pointer
+   * comes up. Nothing is stored until then, so an abandoned drag changes nothing.
+   */
+  calDrag: null as { id: string; start: string; end: string } | null,
 };
 
 export function activeFilter(): string {
