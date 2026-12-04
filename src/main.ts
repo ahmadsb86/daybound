@@ -217,6 +217,8 @@ function isArmed(): boolean {
  */
 function showPicker(): boolean {
   if (!PICKER_MODES.has(ui.mode)) return false;
+  // 'ren' past the '>': the task is already picked and what follows is its new name, not a query
+  if (ui.mode === 'ren' && ui.value.includes('>')) return false;
   if (ui.navigated) return true;
   const { text, tags } = pickerQuery();
   if (tags.length) return true;
